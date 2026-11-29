@@ -148,6 +148,27 @@ func (c PackageItem) InstallAll() error {
 				MaxLines: 10,
 			}
 		}
+	case "dnf", "yum":
+		for _, pkg := range c.Packages {
+			version, latest := getDnfPackageVersion(c.Manager, pkg)
+			logPackage(pkg, version, latest)
+			if version == latest || store.DryRun {
+				break
+			}
+			// unlike apt, dnf does not upgrade an already installed package with install
+			action := "install"
+			if version != "" {
+				action = "upgrade"
+			}
+			command = &utils.Command{
+				Command:  c.Manager + " " + action + " -y " + pkg,
+				Shell:    false,
+				Stdout:   true,
+				Stderr:   true,
+				Sudo:     true,
+				MaxLines: 10,
+			}
+		}
 	}
 	if command == nil {
 		return nil
@@ -189,6 +210,10 @@ func getOsPackager() string {
 		return "apt"
 	case utils.OnPath("apk"):
 		return "apk"
+	case utils.OnPath("dnf"):
+		return "dnf"
+	case utils.OnPath("yum"):
+		return "yum"
 	default:
 		return ""
 	}
@@ -374,4 +399,39 @@ func getPacmanPackageVersion(pkg string) (installed string, latest string) {
 
 	wg.Wait()
 	return installed, latest
+}
+
+func getDnfPackageVersion(manager string, pkg string) (installed string, latest string) {
+	installed = getRpmPackageVersion(pkg)
+	if installed == "" {
+		return installed, getDnfRepoQueryVersion(manager, "--available", pkg)
+	}
+	// empty output means there is no newer version in any enabled repository
+	latest = getDnfRepoQueryVersion(manager, "--upgrades", pkg)
+	if latest == "" {
+		latest = installed
+	}
+	return installed, latest
+}
+
+func getRpmPackageVersion(pkg string) string {
+	out, err := execabs.Command("rpm", "-q", "--qf", "%{EPOCH}:%{VERSION}-%{RELEASE}\n", pkg).Output()
+	if err != nil {
+		return ""
+	}
+	evr, _, _ := strings.Cut(string(out), "\n")
+	evr = strings.Replace(evr, "(none):", "0:", 1)
+	return strings.TrimPrefix(evr, "0:")
+}
+
+func getDnfRepoQueryVersion(manager string, filter string, pkg string) string {
+	out, err := execabs.Command(
+		manager, "repoquery", "--quiet", filter, "--latest-limit=1",
+		"--queryformat", "%{epoch}:%{version}-%{release}", pkg,
+	).Output()
+	if err != nil {
+		return ""
+	}
+	evr, _, _ := strings.Cut(string(out), "\n")
+	return strings.TrimPrefix(evr, "0:")
 }
